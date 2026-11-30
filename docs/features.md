@@ -69,7 +69,10 @@ to GoLand. Additional configured aliases work as query prefixes and with `--prod
 
 In a terminal, run `jb .` or `jb open /path/to/project`. The CLI reuses a recent
 IDE association when its app bundle or launcher is available. For new projects,
-it infers an IDE from project files, then falls back to `default_product` (default `idea`).
+passing an `.ipr` file selects IntelliJ IDEA. Passing a `.sln`, `.slnx`, `.slnf`,
+`.csproj`, `.fsproj`, `.vbproj`, or `.uproject` file selects Rider. Otherwise, the CLI looks
+for markers in the project directory or the file's parent directory, then falls
+back to `default_product` (default `idea`).
 
 | Project marker | Inferred IDE |
 | --- | --- |
@@ -84,8 +87,14 @@ it infers an IDE from project files, then falls back to `default_product` (defau
 | `*.sln`, `*.csproj` | Rider |
 
 Override the selection with `jb open . --product rustrover` or specify an app
-with `--app /Applications/RustRover.app`. When the selected IDE has an app bundle,
-macOS sends the project to the running instance or launches the app as needed.
+with `--app /Applications/RustRover.app`.
+
+If the project path is already open in the selected IntelliJ-based IDE, its
+window comes to the front. Otherwise, the IDE opens the project. When the app
+bundle contains `Contents/bin/idea.properties`, Alfred and the CLI pass the
+project directory or project file to the IDE with `open -na "$app" --args "$project"`.
+When a recent-project entry supplies the IDE, its file uses this handler regardless of extension.
+Ordinary files and other app bundles use the macOS `open -a` request.
 If macOS rejects the request, `jb` falls back to the available launcher.
 For non-UTF-8 paths, `jb` uses an available launcher to preserve the original bytes.
 Without an app bundle, `jb` looks for a launcher in `JB_BINARIES` or, if unset,
