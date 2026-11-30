@@ -66,8 +66,9 @@
 ## 打开项目与选择 IDE
 
 在终端执行 `jb .` 或 `jb open /path/to/project`。最近打开记录中的 IDE 应用包或
-启动器可用时，优先复用该关联。新项目则根据项目文件推断 IDE，再回退到
-`default_product`（默认 `idea`）。
+启动器可用时，优先复用该关联。对于新项目，直接传入 `.ipr` 文件会选择 IntelliJ IDEA，
+直接传入 `.sln`、`.slnx`、`.slnf`、`.csproj`、`.fsproj`、`.vbproj` 或 `.uproject` 文件会选择 Rider。其他情况下，
+CLI 会检查项目目录或文件所在目录中的标识文件，再回退到 `default_product`（默认 `idea`）。
 
 | 项目文件 | 推断 IDE |
 | --- | --- |
@@ -82,9 +83,15 @@
 | `*.sln`、`*.csproj` | Rider |
 
 使用 `jb open . --product rustrover` 指定产品，也可通过
-`--app /Applications/RustRover.app` 指定应用。找到 IDE 应用包时，macOS 会将项目
-交给正在运行的实例，或在需要时启动应用。如果 macOS 拒绝请求，`jb` 会尝试使用
-可用的启动器。对于非 UTF-8 路径，`jb` 会使用可用的启动器保留原始字节。
+`--app /Applications/RustRover.app` 指定应用。
+
+如果所选的 IntelliJ 平台 IDE 已打开该项目路径，对应窗口就会切到前台。否则，IDE 会打开项目。
+当应用包包含 `Contents/bin/idea.properties` 时，Alfred 和终端命令通过
+`open -na "$app" --args "$project"` 将项目目录或项目文件传给 IDE。
+通过最近项目记录选定 IDE 时，记录里的项目文件也走这个入口，支持任意扩展名。
+打开普通文件或使用其他应用包时，工作流和终端命令使用 macOS 的 `open -a`。
+如果 macOS 拒绝请求，`jb` 会尝试使用可用的启动器。对于非 UTF-8 路径，
+`jb` 会使用可用的启动器保留原始字节。
 没有应用包时，`jb` 会从 `JB_BINARIES`
 查找启动器，未设置时则查找 `PATH`，最后使用 macOS 默认处理方式打开路径。
 使用 `--bin /path/to/launcher` 可直接运行指定的启动器。
