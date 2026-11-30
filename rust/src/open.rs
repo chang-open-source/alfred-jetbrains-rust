@@ -21,6 +21,7 @@ pub struct OpenOptions {
 pub struct Target {
     pub app: Option<PathBuf>,
     pub bin: Option<PathBuf>,
+    recent_project: bool,
 }
 
 pub fn open(config: &Config, options: OpenOptions) -> Result<()> {
@@ -55,9 +56,16 @@ fn project_command<'a>(path: &Path, target: &'a Target) -> (Command, Option<&'a 
             (Command::new(bin), None)
         }
         (Some(app), bin) => {
-            // Launch Services can deliver the project to an already running IDE.
             let mut command = Command::new("/usr/bin/open");
-            command.arg("-a").arg(app);
+            let project_file = target.recent_project || project_file_product(path).is_some();
+            if app.join("Contents/bin/idea.properties").is_file()
+                && (path.is_dir() || (project_file && path.is_file()))
+            {
+                // The IntelliJ command-line handler matches the exact project and focuses its window.
+                command.arg("-na").arg(app).arg("--args");
+            } else {
+                command.arg("-a").arg(app);
+            }
             (command, bin)
         }
         (None, Some(bin)) => (Command::new(bin), None),
@@ -86,10 +94,16 @@ pub fn resolve_target(
     bin: Option<PathBuf>,
 ) -> Result<Target> {
     if bin.is_some() {
-        return Ok(Target { app: None, bin });
+        return Ok(Target {
+            bin,
+            ..Target::default()
+        });
     }
     if app.is_some() {
-        return Ok(Target { app, bin: None });
+        return Ok(Target {
+            app,
+            ..Target::default()
+        });
     }
 
     let explicit_product = product
@@ -114,14 +128,10 @@ pub fn resolve_target(
         return Ok(Target {
             app: entry.app,
             bin: entry.bin,
+            recent_project: true,
         });
     }
 
-    let inference_root = if path.is_dir() {
-        path
-    } else {
-        path.parent().unwrap_or(path)
-    };
     // The configured default accepts both ids and keywords (`ij`), and an
     // unknown default must not silently fall back to the first product in
     // the table (Android Studio).
@@ -130,7 +140,7 @@ pub fn resolve_target(
         .or_else(|| config.product_by_id(&config.default_product))
         .map(|product| product.id.clone());
     let product_id = explicit_product
-        .or_else(|| infer_product(inference_root).map(ToString::to_string))
+        .or_else(|| infer_product(path).map(ToString::to_string))
         .or(default_product);
 
     if let Some(product_id) = product_id
@@ -143,7 +153,11 @@ pub fn resolve_target(
         let bin_index = discovery::build_bin_index();
         let app = app_index.find(product, None).map(Path::to_path_buf);
         let bin = bin_index.find(product, app.as_deref());
-        return Ok(Target { app, bin });
+        return Ok(Target {
+            app,
+            bin,
+            recent_project: false,
+        });
     }
 
     Ok(Target::default())
@@ -158,8 +172,31 @@ fn resolve_product_id(config: &Config, value: &str) -> Result<String> {
         .clone())
 }
 
-/// Infer the IDE from files commonly found in a freshly cloned project.
+fn project_file_product(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?;
+    if extension.eq_ignore_ascii_case("ipr") {
+        return Some("idea");
+    }
+    [
+        "sln", "slnx", "slnf", "csproj", "fsproj", "vbproj", "uproject",
+    ]
+    .iter()
+    .any(|ext| extension.eq_ignore_ascii_case(ext))
+    .then_some("rider")
+}
+
+/// Infer the IDE from a project file or the contents of a project directory.
 pub fn infer_product(path: &Path) -> Option<&'static str> {
+    if path.is_file()
+        && let Some(product) = project_file_product(path)
+    {
+        return Some(product);
+    }
+    let path = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
     let has = |name: &str| path.join(name).exists();
 
     if has("pom.xml")
@@ -236,25 +273,49 @@ mod tests {
     use crate::config::{Config, default_products};
 
     #[test]
-    fn discovered_app_receives_the_project_through_macos_open() {
+    fn intellij_projects_use_launcher_arguments_to_reuse_the_window() {
         use std::ffi::OsStr;
 
-        let app = Path::new("/Applications/IntelliJ IDEA.app");
-        let path = Path::new("/Projects/with space");
+        let temp = tempdir().unwrap();
+        let app = temp.path().join("Test IDE.app");
+        let path = temp.path().join("project with spaces");
+        fs::create_dir(&path).unwrap();
         let bin = app.join("Contents/MacOS/idea");
         let target = Target {
-            app: Some(app.to_path_buf()),
+            app: Some(app.clone()),
             bin: Some(bin.clone()),
+            recent_project: false,
         };
 
-        let (command, fallback) = project_command(path, &target);
-
-        assert_eq!(command.get_program(), "/usr/bin/open");
-        assert_eq!(fallback, Some(bin.as_path()));
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            [OsStr::new("-a"), app.as_os_str(), path.as_os_str()]
-        );
+        let check = |path: &Path, expected: &[&OsStr]| {
+            let (command, fallback) = project_command(path, &target);
+            assert_eq!(command.get_program(), "/usr/bin/open");
+            assert_eq!(fallback, Some(bin.as_path()));
+            assert_eq!(command.get_args().collect::<Vec<_>>(), expected);
+        };
+        fs::create_dir_all(app.join("Contents/bin")).unwrap();
+        check(&path, &["-a".as_ref(), app.as_os_str(), path.as_os_str()]);
+        fs::write(app.join("Contents/bin/idea.properties"), "").unwrap();
+        let check_project = |project: &Path| {
+            check(
+                project,
+                &[
+                    "-na".as_ref(),
+                    app.as_os_str(),
+                    "--args".as_ref(),
+                    project.as_os_str(),
+                ],
+            );
+        };
+        check_project(&path);
+        for name in ["first.sln", "second.SLNX", "legacy.ipr", "backend.csproj"] {
+            let project = path.join(name);
+            fs::write(&project, "").unwrap();
+            check_project(&project);
+        }
+        let file = path.join("example.txt");
+        fs::write(&file, "").unwrap();
+        check(&file, &["-a".as_ref(), app.as_os_str(), file.as_os_str()]);
     }
 
     fn write_recent(dir: &Path, project: &Path) {
@@ -305,6 +366,28 @@ mod tests {
         let target = resolve_target(&config, &project, None, None, None).unwrap();
         assert!(target.app.unwrap().ends_with("IntelliJ IDEA.app"));
         assert!(target.bin.unwrap().ends_with("Contents/MacOS/idea"));
+
+        // An IDE can register a build file as a project through an import plugin.
+        let manifest = project.join("pom.xml");
+        fs::write(&manifest, "").unwrap();
+        write_recent(
+            &config.settings_roots[0].join("IntelliJIdea2026.2"),
+            &manifest,
+        );
+        let target = resolve_target(&config, &manifest, None, None, None).unwrap();
+        let app = target.app.as_deref().unwrap();
+        fs::create_dir_all(app.join("Contents/bin")).unwrap();
+        fs::write(app.join("Contents/bin/idea.properties"), "").unwrap();
+        let (command, _) = project_command(&manifest, &target);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "-na".as_ref(),
+                app.as_os_str(),
+                "--args".as_ref(),
+                manifest.as_os_str()
+            ]
+        );
     }
 
     #[test]
@@ -327,6 +410,24 @@ mod tests {
             fs::write(dir.join(marker), "").unwrap();
             assert_eq!(infer_product(&dir), Some(expected), "marker {marker}");
         }
+    }
+
+    #[test]
+    fn a_project_file_identifies_its_ide_in_a_mixed_project() {
+        let temp = tempdir().unwrap();
+        fs::write(temp.path().join("package.json"), "").unwrap();
+        for (name, product) in [("app.SLNX", "rider"), ("legacy.ipr", "idea")] {
+            let project = temp.path().join(name);
+            fs::write(&project, "").unwrap();
+            assert_eq!(infer_product(&project), Some(product));
+        }
+    }
+
+    #[test]
+    fn a_folder_with_an_unreal_project_keeps_its_configured_default() {
+        let temp = tempdir().unwrap();
+        fs::write(temp.path().join("game.uproject"), "").unwrap();
+        assert_eq!(infer_product(temp.path()), None);
     }
 
     #[test]

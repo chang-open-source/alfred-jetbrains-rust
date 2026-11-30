@@ -28,7 +28,7 @@ const WORKFLOW_README: &str = r#"# JetBrains Projects
 
 ## Actions
 
-- Return: open the selected project.
+- Return: focus the selected project if it is already open in the target IntelliJ-based IDE, or open it.
 - Command: pin or unpin.
 - Option: reveal in Finder.
 - Control: copy the path.
@@ -71,8 +71,14 @@ case "$action" in
   *)
     open_status=0
     if [ -n "${jb_app:-}" ] && [ -d "$jb_app" ]; then
-      /usr/bin/open -a "$jb_app" "$project" && exit 0
-      open_status=$?
+      # A recent-project result can be a solution file as well as a directory.
+      if [ -f "$jb_app/Contents/bin/idea.properties" ] && [ -e "$project" ] &&
+         { [ -d "$project" ] || [ "$project" = "${jb_path:-}" ]; }; then
+        /usr/bin/open -na "$jb_app" --args "$project"
+      else
+        /usr/bin/open -a "$jb_app" "$project"
+      fi || open_status=$?
+      [ "$open_status" -eq 0 ] && exit 0
     fi
     if [ -n "${jb_bin:-}" ] && [ -x "$jb_bin" ]; then
       "$jb_bin" "$project"
@@ -678,23 +684,39 @@ mod tests {
         fs::write(&bin, "#!/bin/sh\nprintf '%s\\0' launcher \"$@\"\n").unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         let project = temp.path().join("project with spaces");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir_all(app.join("Contents/bin")).unwrap();
+        fs::write(app.join("Contents/bin/idea.properties"), "").unwrap();
+        let file = project.join("main.rs");
+        fs::write(&file, "").unwrap();
+        let solution = project.join("Server App.sln");
+        fs::write(&solution, "").unwrap();
         let script = format!(
             "mock_open() {{ printf '%s\\0' \"$@\"; return \"$MOCK_OPEN_EXIT\"; }}\n{}",
             ACTION_SCRIPT.replace("/usr/bin/open", "mock_open")
         );
 
         let project = project.to_str().unwrap();
+        let file = file.to_str().unwrap();
+        let solution = solution.to_str().unwrap();
         let app_path = app.to_str().unwrap();
-        for (status, expected) in [
-            ("0", vec!["-a", app_path, project]),
-            ("1", vec!["-a", app_path, project, "launcher", project]),
+        for (path, status, expected) in [
+            (file, "0", vec!["-a", app_path, file]),
+            (solution, "0", vec!["-na", app_path, "--args", solution]),
+            (project, "0", vec!["-na", app_path, "--args", project]),
+            (
+                project,
+                "1",
+                vec!["-na", app_path, "--args", project, "launcher", project],
+            ),
         ] {
             let output = std::process::Command::new("/bin/bash")
                 .env_remove("jb_action")
+                .env("jb_path", if path == solution { solution } else { "" })
                 .env("jb_app", &app)
                 .env("jb_bin", &bin)
                 .env("MOCK_OPEN_EXIT", status)
-                .args(["-c", &script, "action", project])
+                .args(["-ec", &script, "action", path])
                 .output()
                 .unwrap();
 

@@ -51,8 +51,10 @@ Release downloads are verified against SHA256SUMS before installation.
 
 In Alfred, type `jb demo` to search projects, `idea demo` to search IntelliJ IDEA
 projects, or `jb~` to list Git worktrees. Press Return to open a result.
-Alfred and the CLI use macOS to open projects in the selected IDE, reusing its
-running instance when an app bundle is available.
+From Alfred or the CLI, the selected IntelliJ-based IDE brings the project window
+to the front if that path is already open. Otherwise, it opens the project.
+This works for project directories and project files such as IntelliJ IDEA's
+`.ipr` and Rider's `.sln`, `.slnx`, and `.csproj`.
 
 Search text may start with `-`. Worktrees and branch names are also detected when
 your project is a subdirectory of a Git repository.
